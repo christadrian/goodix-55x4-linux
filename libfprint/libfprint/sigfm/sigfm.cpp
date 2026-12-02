@@ -26,6 +26,7 @@
 #include "opencv2/core/types.hpp"
 #include "opencv2/features2d.hpp"
 #include "opencv2/imgcodecs.hpp"
+#include "opencv2/imgproc.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -59,10 +60,15 @@ struct deserializer<SigfmImgInfo> : public std::true_type {
 } // namespace bin
 
 namespace {
-constexpr auto distance_match = 0.74;
+constexpr auto distance_match = 0.85;
 constexpr auto length_match = 0.05;
 constexpr auto angle_match = 0.05;
-constexpr auto min_match = 12;
+constexpr auto min_match = 5;
+constexpr auto sift_nfeatures = 0;
+constexpr auto sift_octave_layers = 3;
+constexpr auto sift_contrast_threshold = 0.04;
+constexpr auto sift_edge_threshold = 18.0;
+constexpr auto sift_sigma = 2.0;
 bool angles_match(double first, double second)
 {
     // Equal zero angles and floating-point noise must not produce 0/0.
@@ -126,11 +132,24 @@ SigfmImgInfo* sigfm_extract(const SfmPix* pix, int width, int height)
     cv::Mat img;
     img.create(height, width, CV_8UC1);
     std::memcpy(img.data, pix, width * height);
-    const auto roi = cv::Mat::ones(cv::Size{img.size[1], img.size[0]}, CV_8UC1);
+    // Local mean/contrast normalisation (sigma 4): keeps ridge detail in
+    // low-contrast and edge regions of small-sensor captures.
+    cv::Mat f, mean, var, enhanced;
+    img.convertTo(f, CV_32F);
+    cv::GaussianBlur(f, mean, cv::Size(0, 0), 4);
+    cv::Mat diff = f - mean;
+    cv::GaussianBlur(diff.mul(diff), var, cv::Size(0, 0), 4);
+    cv::sqrt(var, var);
+    cv::Mat norm = diff / (var + 5) * 50 + 128;
+    norm.convertTo(enhanced, CV_8U);
+
+    const auto roi = cv::Mat::ones(cv::Size{enhanced.size[1], enhanced.size[0]}, CV_8UC1);
     std::vector<cv::KeyPoint> pts;
 
     cv::Mat descs;
-    cv::SIFT::create()->detectAndCompute(img, roi, pts, descs);
+    cv::SIFT::create(sift_nfeatures, sift_octave_layers,
+                     sift_contrast_threshold, sift_edge_threshold, sift_sigma)
+        ->detectAndCompute(enhanced, roi, pts, descs);
 
     auto* info = new SigfmImgInfo{pts, descs};
     return info;
@@ -142,6 +161,30 @@ int sigfm_match_score(SigfmImgInfo* frame, SigfmImgInfo* enrolled)
         std::vector<std::vector<cv::DMatch>> points;
         auto bfm = cv::BFMatcher::create();
         bfm->knnMatch(frame->descriptors, enrolled->descriptors, points, 2);
+        std::vector<int> candidate_positions(enrolled->descriptors.rows, -1);
+        std::vector<int> candidate_indices;
+        cv::Mat candidate_descriptors;
+
+        for (const auto& pts : points) {
+            if (pts.size() < 2) {
+                continue;
+            }
+            const cv::DMatch& match_1 = pts.at(0);
+            if (match_1.distance < distance_match * pts.at(1).distance &&
+                candidate_positions[match_1.trainIdx] < 0) {
+                candidate_positions[match_1.trainIdx] = candidate_indices.size();
+                candidate_indices.push_back(match_1.trainIdx);
+                candidate_descriptors.push_back(
+                    enrolled->descriptors.row(match_1.trainIdx));
+            }
+        }
+
+        if (candidate_indices.size() < min_match) {
+            return 0;
+        }
+
+        std::vector<std::vector<cv::DMatch>> backward;
+        bfm->knnMatch(candidate_descriptors, frame->descriptors, backward, 1);
         std::set<match> matches_unique;
         int nb_matched = 0;
         for (const auto& pts : points) {
@@ -150,6 +193,12 @@ int sigfm_match_score(SigfmImgInfo* frame, SigfmImgInfo* enrolled)
             }
             const cv::DMatch& match_1 = pts.at(0);
             if (match_1.distance < distance_match * pts.at(1).distance) {
+                const int candidate_position = candidate_positions[match_1.trainIdx];
+                if (candidate_position < 0 ||
+                    backward[candidate_position].empty() ||
+                    backward[candidate_position][0].trainIdx != match_1.queryIdx) {
+                    continue;
+                }
                 matches_unique.emplace(
                     match{frame->keypoints.at(match_1.queryIdx).pt,
                           enrolled->keypoints.at(match_1.trainIdx).pt});

@@ -261,6 +261,7 @@ FpiMatchResult fpi_print_sigfm_match(FpPrint *template, FpPrint *print,
   }
 
   SigfmImgInfo *against = g_ptr_array_index(print->prints, 0);
+  int best = 0;
   for (int i = 0; i != template->prints->len; ++i) {
     SigfmImgInfo *pinfo = g_ptr_array_index(template->prints, i);
     int score = sigfm_match_score(pinfo, against);
@@ -270,9 +271,15 @@ FpiMatchResult fpi_print_sigfm_match(FpPrint *template, FpPrint *print,
       return FPI_MATCH_ERROR;
     }
     fp_dbg("sigfm score %d/%d", score, bz3_threshold);
-    if (score >= bz3_threshold)
+    best = MAX(best, score);
+    if (score >= bz3_threshold) {
+      g_print("SIGFM match: score %d/%d (template frame %d of %u)\n", score,
+              bz3_threshold, i + 1, template->prints->len);
       return FPI_MATCH_SUCCESS;
+    }
   }
+  g_print("SIGFM no match: best score %d/%d over %u template frames\n", best,
+          bz3_threshold, template->prints->len);
   return FPI_MATCH_FAIL;
 }
 
