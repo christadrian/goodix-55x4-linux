@@ -21,16 +21,20 @@ This driver replaces the system libfprint with a patched build that:
 | Capability | Detail |
 |------------|--------|
 | **Hardware detection** | Recognizes sensors by USB ID (`27c6:55a4`, `27c6:55b4`) |
-| **Firmware acceptance** | Accepts the `GF3268_RTSEC_APP_*` firmware family (10041, 10056, 10062, …) |
+| **Firmware acceptance** | Accepts `GF32*_RTSEC_APP_*` variants (`10041`, `10056`, and stock Lenovo `10062`/`10063` without flashing firmware) |
 | **PSK auto-provision** | Detects Windows-provisioned sensors and writes the community key on first use. No manual PSK step needed. |
-| **TLS cipher fix** | Works with OpenSSL 3.x (security level relaxation scoped to the sensor socketpair) |
+| **OTP & Windows FDT flow** | Decodes per-sensor OTP calibration, uses live manual FDT thresholds, and applies ridge/valley quality gates |
+| **Status ring LED** | Turns the sensor status LED (`0xae`) on while waiting for a finger and off on sleep/close |
+| **SIGFM matching** | Local contrast normalization and mutual nearest-neighbor SIFT matching (`40` enroll presses) |
+| **TLS cipher & handshake fix** | Works with OpenSSL 3.x+ (`PSK:@SECLEVEL=0`) and skips `0xd4` on firmware `>= 10060` |
+| **Distro & OpenCV support** | Automates Debian/Ubuntu and Arch/CachyOS setup (`opencv4`, `opencv5`, or `opencv`) |
 | **Dual-boot safe** | Optional systemd service auto-calibrates PSK when switching from Windows to Linux |
-| **Warm TLS sessions** | Avoids repeated TLS handshakes across healthy verify retries |
 
 ## Supported Hardware
 
 | USB ID | Chip / Firmware | Tested On |
 |--------|-----------------|-----------|
+| `27c6:55a4` | GF3208 / GF3268, `GF3208` / `GF3268_RTSEC_APP_10063` (stock Lenovo, no flash) | CachyOS (Arch Linux), Lenovo ThinkBook 15 G2 ITL (`20VE`) |
 | `27c6:55a4` | GF3208 / GF3268, `GF3268_RTSEC_APP_10041` | Debian forky/sid, Lenovo ThinkBook 16 G4+ IAP |
 | `27c6:55b4` | GF3268, `GF3268_RTSEC_APP_10056` | Void Linux, Lenovo IdeaPad Flex 5 |
 | `27c6:5584` | GF3268 | Not enabled; awaiting confirmation |
@@ -53,20 +57,22 @@ Download assets from [Releases](https://github.com/GuNanOvO/goodix-55x4-linux/re
 ### From Source
 
 ```bash
-git clone https://github.com/GuNanOvO/goodix-55x4-linux.git
+git clone https://github.com/christadrian/goodix-55x4-linux.git
 cd goodix-55x4-linux
 sudo ./tools/install.sh
 ```
 
-The install script handles dependencies, builds the driver, and installs udev rules. It also installs the optional PSK helper without enabling it. The driver already provisions PSK on activation. To opt into the boot helper, run `sudo env INSTALL_PSK_SERVICE=1 ./tools/install.sh`.
+The install script supports **Debian/Ubuntu** (`apt`) and **Arch/CachyOS** (`pacman`), handles dependencies, builds the driver (`opencv4`/`opencv5`/`opencv`), and installs udev rules. It also installs the optional PSK helper without enabling it. The driver already provisions PSK on activation. To opt into the boot helper, run `sudo env INSTALL_PSK_SERVICE=1 ./tools/install.sh`.
+
+> **Arch/CachyOS note:** If `/usr/local/bin/python3` points to a custom Python without `distutils`, invoke `sudo env "PATH=/usr/bin:$PATH" ./tools/install.sh` so `g-ir-scanner` uses `/usr/bin/python3`.
 
 See [BUILDING.md](docs/BUILDING.md) for manual steps and Arch Linux instructions.
 
-### One-time: Firmware Flash
+### Legacy Firmware Flash (Optional — Pre-10062 Only)
+
+> **Note:** Sensors already on Lenovo universal firmware (`10062` / `10063`, e.g., `GF3208_RTSEC_APP_10063` / `GF3268_RTSEC_APP_10063`) work **out of the box without flashing firmware**. Only older incompatible firmware revisions require flashing community `10041` firmware via [mpi3d/goodix-fp-dump](https://github.com/mpi3d/goodix-fp-dump).
 
 > **Warning:** The firmware flashing tool runs third-party Python code with root privileges via USB. Review the source at [mpi3d/goodix-fp-dump](https://github.com/mpi3d/goodix-fp-dump) before execution. The tool backs up your current firmware automatically before flashing.
-
-If your sensor has never been touched by this driver before, you may need to flash community firmware **once**. This is required because the sensor's on-chip firmware dictates the expected PSK and protocol version.
 
 ```bash
 git clone --recurse-submodules https://github.com/mpi3d/goodix-fp-dump.git
@@ -158,17 +164,15 @@ The sensor overheated or timed out. Wait 30 seconds and retry.
 
 ## Modifications
 
-This driver is forked from `TheWeirdDev/libfprint` (`55b4-experimental`) and incorporates 14 commits from [PR #3](https://github.com/TheWeirdDev/libfprint/pull/3) (jedbillyb):
+This driver is built on `TheWeirdDev/libfprint` (`55b4-experimental`) and combines upstream community improvements:
 
-- PSK auto-reprovision (write on mismatch, skip on match)
-- PSK write framing fix (uninitialized struct → explicit payload)
-- Firmware version prefix matching (`GF3268_RTSEC_APP_*`)
-- OpenSSL 3.x PSK cipher enablement
-- Payload size fixes for multiple commands
-- TLS warm-session caching
-- sigfm matching threshold tuning
-
-Plus our additions: image routing fix (cmd `0xd0` acceptance), udev rules, PSK auto-fix systemd service, CI/CD pipeline.
+- PSK auto-reprovision (write white-box PSK on mismatch, skip on match) and PSK write framing fix
+- Firmware family matching (`GF32*_RTSEC_APP_*`) with automatic TLS `0xd4` skip on `>= 10060`
+- OTP calibration decoding, live manual FDT thresholds, ridge/valley quality gates, and Realtek sleep teardown for `10062`/`10063` sensors
+- Status LED (`0xae`) control (on during active waiting, off on sleep/deinit) + safe USB read-loop cancellation on close
+- OpenSSL 3.x+ `PSK:@SECLEVEL=0` cipher enablement
+- SIGFM local contrast normalization, mutual nearest-neighbor matching, and clean enroll / print serialization fixes
+- OpenCV 4 / OpenCV 5 pkg-config fallback, Arch/Debian installer, udev rules, PSK auto-fix systemd service, and CI/CD workflows
 
 Full technical documentation in [TECHNICAL.md](docs/TECHNICAL.md).
 
@@ -186,6 +190,9 @@ LGPL-2.1
 
 This project stands on the work of:
 
+- [GuNanOvO/goodix-55x4-linux](https://github.com/GuNanOvO/goodix-55x4-linux) — PSK provisioning hardening, Debian packaging, and test suite
+- [jith/goodix-55a4-fingerprint](https://github.com/jith/goodix-55a4-fingerprint) — Windows-style FDT flow for `10062`/`10063`, OTP calibration, SIGFM tuning, and clean enroll completion
+- [f360c4/fingerprint-goodix-55a4-lenovo-fedora](https://github.com/f360c4/fingerprint-goodix-55a4-lenovo-fedora) — OpenCV 5 pkg-config fallback and downstream packaging
 - [TheWeirdDev/libfprint](https://github.com/TheWeirdDev/libfprint) — original goodixtls driver
 - [jedbillyb/libfprint](https://github.com/jedbillyb/libfprint/tree/goodix-55b4-fixes) — PSK reprovisioning, OpenSSL fixes, firmware matching
 - [mpi3d/goodix-fp-dump](https://github.com/mpi3d/goodix-fp-dump) — firmware flashing & PSK provisioning tool
