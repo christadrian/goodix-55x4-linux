@@ -24,8 +24,8 @@ if [ "$DISTRO" = "debian" ]; then
         libgusb-dev libnss3-dev libssl-dev libcairo2-dev gobject-introspection \
         libgirepository1.0-dev libopencv-dev pkg-config python3-usb
 elif [ "$DISTRO" = "arch" ]; then
-    sudo pacman -S --needed meson ninja libfprint glib2 libgusb nss openssl \
-        cairo gobject-introspection opencv pkgconf python-pyusb
+    sudo pacman -S --needed meson ninja glib2 libgusb nss openssl \
+        pixman libgudev cairo gobject-introspection opencv pkgconf python-pyusb
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -38,8 +38,8 @@ MESON_RECONFIGURE=()
 if [ -f builddir/build.ninja ]; then
     MESON_RECONFIGURE=(--reconfigure)
 fi
-meson setup "${MESON_RECONFIGURE[@]}" builddir --prefix=/usr -Ddrivers=goodixtls55x4 -Dudev_rules=disabled -Ddoc=false
-ninja -C builddir
+PATH="/usr/bin:$PATH" meson setup "${MESON_RECONFIGURE[@]}" builddir --prefix=/usr -Ddrivers=goodixtls55x4 -Dudev_rules=disabled -Ddoc=false
+PATH="/usr/bin:$PATH" ninja -C builddir
 
 # Install driver
 echo "[3/4] Installing driver..."
